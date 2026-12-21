@@ -432,7 +432,7 @@ function renderShell() {
   const isAdmin = ME.role === "admin";
   const isGuest = ME.role === "guest";
   const tabs = isAdmin
-    ? [["questions", "题库管理"], ["exams", "考试管理"], ["users", "员工管理"], ["stats", "成绩统计"]]
+    ? [["questions", "题库管理"], ["exams", "考试管理"], ["users", "员工管理"], ["stats", "成绩统计"], ["datestats", "按日期统计"]]
     : [["home", "首页"], ["myexams", "我的考试"], ["practice", "刷题练习"], ["myresults", "我的成绩"]];
   VIEW = isAdmin ? "questions" : "home";
   app.innerHTML = `
@@ -490,6 +490,7 @@ function showView(v) {
   else if (v === "exams") renderExams(el);
   else if (v === "users") renderUsers(el);
   else if (v === "stats") renderStats(el);
+  else if (v === "datestats") renderDateStats(el);
   else if (v === "home") renderHome(el);
   else if (v === "myexams") renderMyExams(el);
   else if (v === "practice") renderPractice(el);
@@ -1475,19 +1476,8 @@ async function renderStats(el) {
       ${d.rows.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}
     </select>
     <button class="ghost" id="st-export">导出成绩 Excel</button>
-  </div>
-  <div class="row" style="margin-top:12px">
-    <button class="small" data-sttab="scores">成绩明细</button>
-    <button class="ghost small" data-sttab="questions">每题正确率</button>
   </div></div>
   <div id="st-body"><div class="card muted">先选择一场考试查看统计。</div></div>`;
-  let stTab = "scores", stCache = null;
-  const paintTabs = () => el.querySelectorAll("[data-sttab]").forEach(b =>
-    b.className = (b.dataset.sttab === stTab ? "" : "ghost ") + "small");
-  el.querySelectorAll("[data-sttab]").forEach(b => b.onclick = () => {
-    stTab = b.dataset.sttab; paintTabs();
-    if (stCache) paintStats(stCache);
-  });
   $("#st-export").onclick = () => {
     const id = $("#st-exam").value;
     if (!id) { toast("先选择考试"); return; }
@@ -1495,16 +1485,11 @@ async function renderStats(el) {
   };
   const loadStats = async id => {
     const box = $("#st-body");
-    if (!id) { stCache = null; box.innerHTML = '<div class="card muted">先选择一场考试查看统计。</div>'; return; }
-    stCache = await api(`/api/exams/${id}/stats`);
-    paintStats(stCache);
-  };
-  const paintStats = r => {
-    const box = $("#st-body");
+    if (!id) { box.innerHTML = '<div class="card muted">先选择一场考试查看统计。</div>'; return; }
+    const r = await api(`/api/exams/${id}/stats`);
     const s = r.stats;
     const statBox = (num, lbl) => `<div class="stat-box"><div class="num">${num}</div><div class="lbl">${lbl}</div></div>`;
-    let html = "";
-    if (stTab === "scores") html += `<div class="card">
+    let html = `<div class="card">
       <div class="stat-grid">
         ${statBox(s.participants, "参考人数（人）")}
         ${statBox(s.attempts, "交卷人次")}
@@ -1513,7 +1498,7 @@ async function renderStats(el) {
         ${statBox(s.min == null ? "—" : s.min, "最低分")}
         ${statBox(s.pass_rate == null ? "—" : s.pass_rate + "%", `及格率（≥${r.exam.pass_score}分）`)}
       </div>`;
-    if (stTab === "scores" && s.participants) {
+    if (s.participants) {
       const dist = s.distribution;
       const maxN = Math.max(1, ...Object.values(dist));
       html += `<div style="margin-top:16px"><b>分数段分布</b>（按满分百分比，每人取最高分）</div>` +
@@ -1522,8 +1507,8 @@ async function renderStats(el) {
           <div class="bar-track"><div class="bar-fill" style="width:${Math.round(v / maxN * 100)}%"></div></div>
           <div class="bv">${v} 人</div></div>`).join("");
     }
-    if (stTab === "scores") html += `</div>`;
-    if (stTab === "scores" && r.attempts.length) {
+    html += `</div>`;
+    if (r.attempts.length) {
       html += `<div class="card"><b>成绩明细</b><span class="muted small">（姓名与部门一致视为同一人，合并显示最高分）</span>
         <table style="margin-top:8px"><thead><tr><th>用户名</th><th>姓名</th><th>部门</th>
         <th>最高分</th><th>结果</th><th>答题次数</th><th>交卷时间</th><th></th></tr></thead><tbody>
@@ -1536,7 +1521,7 @@ async function renderStats(el) {
           <td><button class="ghost small" data-review="${a.id}">看试卷</button></td>
         </tr>`).join("")}</tbody></table></div>`;
     }
-    if (stTab === "questions") {
+    if (r.per_question.length) {
       html += `<div class="card"><b>每题正确率</b><span class="muted small">（正确率低的题排在前面）</span>
         <table style="margin-top:8px"><thead><tr><th>题目</th><th style="width:64px">题型</th>
         <th style="width:90px">作答</th><th style="width:90px">正确率</th></tr></thead><tbody>
@@ -1545,7 +1530,6 @@ async function renderStats(el) {
           <td>${q.ok}/${q.n}</td>
           <td>${q.rate == null ? "—" : `<b style="color:${q.rate < 60 ? "var(--bad)" : "inherit"}">${q.rate}%</b>`}</td>
         </tr>`).join("")}</tbody></table></div>`;
-      if (!r.per_question.length) html = '<div class="card muted">暂无作答数据。</div>';
     }
     box.innerHTML = html;
     box.querySelectorAll("[data-review]").forEach(b => b.onclick = () => reviewModal(Number(b.dataset.review)));
@@ -1558,6 +1542,72 @@ async function renderStats(el) {
   if (published.length) {
     $("#st-exam").value = String(published[0].id);
     loadStats(String(published[0].id));
+  }
+}
+
+// ---------------- 按日期统计（活动周奖励） ----------------
+async function renderDateStats(el) {
+  const d = await api("/api/exams");
+  el.innerHTML = `
+  <div class="card">
+    <div class="row"><b style="font-size:16px">按日期统计</b>
+      <span class="muted small">参与天数与每日最高分达标天数均达到要求者获奖（包含本数）</span></div>
+    <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:8px">
+      <select id="ds-exam" style="min-width:240px">
+        <option value="">— 选择一场考试 —</option>
+        ${d.rows.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}
+      </select>
+      <label class="small muted">开始 <input type="date" id="ds-start" value="2026-12-21"></label>
+      <label class="small muted">结束 <input type="date" id="ds-end" value="2026-12-27"></label>
+      <label class="small muted">天数≥ <input type="number" id="ds-days" value="5" min="1" style="width:56px"></label>
+      <label class="small muted">每日最高分≥ <input type="number" id="ds-score" value="80" min="0" style="width:64px"></label>
+      <button id="ds-query">查询</button>
+      <button class="ghost" id="ds-export">导出 Excel</button>
+    </div>
+  </div>
+  <div id="ds-body"><div class="card muted">选择考试后点查询。</div></div>`;
+  const params = () => new URLSearchParams({
+    start: $("#ds-start").value, end: $("#ds-end").value,
+    min_days: $("#ds-days").value, min_score: $("#ds-score").value}).toString();
+  const load = async () => {
+    const id = $("#ds-exam").value;
+    if (!id) { toast("先选择考试"); return; }
+    const r = await api(`/api/exams/${id}/stats-by-date?${params()}`);
+    const box = $("#ds-body");
+    if (!r.people.length) {
+      box.innerHTML = '<div class="card muted">该日期范围内暂无交卷记录。</div>'; return;
+    }
+    box.innerHTML = `<div class="card">
+      <b>共 ${r.people.length} 人参与，获奖 ${r.awarded_count} 人</b>
+      <span class="muted small">（姓名与部门一致视为同一人，每日取最高分，每日次数不限）</span>
+      <div style="overflow-x:auto"><table style="margin-top:8px"><thead><tr>
+        <th>姓名</th><th>部门</th>
+        ${r.dates.map(x => `<th>${x.slice(5)}</th>`).join("")}
+        <th>参与天数</th><th>达标天数</th><th>答题次数</th><th>获奖</th>
+      </tr></thead><tbody>
+      ${r.people.map(p => `<tr>
+        <td>${esc(p.name)}${p.role === "guest" ? ' <span class="tag amber">访客</span>' : ""}</td>
+        <td>${esc(p.dept)}</td>
+        ${p.daily.map(v => `<td>${v == null ? '<span class="muted">—</span>'
+          : `<b style="color:${v >= r.min_score ? "var(--ok,#1a7f37)" : "var(--bad)"}">${v}</b>`}</td>`).join("")}
+        <td>${p.joined_days}</td><td>${p.passed_days}</td><td>${p.attempts}</td>
+        <td>${p.awarded ? '<span class="tag green">获奖</span>' : '<span class="muted small">未达标</span>'}</td>
+      </tr>`).join("")}
+      </tbody></table></div></div>`;
+  };
+  $("#ds-query").onclick = () => load().catch(e => toast(e.message));
+  $("#ds-exam").onchange = () => load().catch(e => toast(e.message));
+  $("#ds-export").onclick = () => {
+    const id = $("#ds-exam").value;
+    if (!id) { toast("先选择考试"); return; }
+    download(`/api/exams/${id}/export-by-date?${params()}`, "按日期统计导出.xlsx");
+  };
+  const published = d.rows.filter(x => x.status === "published")
+    .sort((a, b) => String(b.published_at || "").localeCompare(String(a.published_at || ""))
+                    || b.id - a.id);
+  if (published.length) {
+    $("#ds-exam").value = String(published[0].id);
+    load().catch(e => toast(e.message));
   }
 }
 

@@ -587,6 +587,12 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/exams/(\d+)/export-scores$", path)
             if m:
                 return self.api_exam_export_scores(int(m.group(1)))
+            m = re.match(r"^/api/exams/(\d+)/stats-by-date$", path)
+            if m:
+                return self.api_exam_stats_by_date(int(m.group(1)), qs)
+            m = re.match(r"^/api/exams/(\d+)/export-by-date$", path)
+            if m:
+                return self.api_exam_export_by_date(int(m.group(1)), qs)
             if path == "/api/my/exams":
                 return self.api_my_exams()
             if path == "/api/my/results":
@@ -1888,6 +1894,104 @@ class Handler(BaseHTTPRequestHandler):
         for i, w in enumerate([16, 12, 14, 10, 10, 10, 10, 20, 10], 1):
             ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
         self.send_file(xlsx_bytes(wb), "成绩导出.xlsx")
+
+    # ---------- 按日期统计（活动周奖励：参与天数 + 每日最高分达标） ----------
+    def by_date_data(self, eid, qs):
+        """返回 (exam, dates, people) 或 None（已发送错误响应）。
+        口径：姓名+部门折叠为一人；每日取最高分；参与天数=有交卷的天数；
+        达标天数=每日最高分>=min_score 的天数；获奖=参与天数>=min_days 且达标天数>=min_days。
+        默认活动周 2026-12-21 至 2026-12-27、5 天、80 分（均包含本数）。"""
+        def q(name, default):
+            v = (qs.get(name) or [""])[0].strip()
+            return v or default
+        start, end = q("start", "2026-12-21"), q("end", "2026-12-27")
+        try:
+            d0 = datetime.strptime(start, "%Y-%m-%d").date()
+            d1 = datetime.strptime(end, "%Y-%m-%d").date()
+            min_days = int(q("min_days", "5"))
+            min_score = float(q("min_score", "80"))
+        except ValueError:
+            self.send_json({"error": "日期或参数格式不正确"}, 400)
+            return None
+        if d1 < d0 or (d1 - d0).days > 62:
+            self.send_json({"error": "日期范围不正确（最多 63 天）"}, 400)
+            return None
+        dates = [(d0 + timedelta(days=i)).isoformat()
+                 for i in range((d1 - d0).days + 1)]
+        conn = db()
+        exam = conn.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
+        if not exam:
+            conn.close()
+            self.send_json({"error": "考试不存在"}, 404)
+            return None
+        rows = conn.execute(
+            "SELECT a.score, a.submitted_at, a.user_id, u.username, u.name, u.dept, u.role"
+            " FROM attempts a JOIN users u ON u.id=a.user_id"
+            " WHERE a.exam_id=? AND a.status='submitted'"
+            " AND substr(a.submitted_at,1,10) BETWEEN ? AND ?",
+            (eid, start, end)).fetchall()
+        conn.close()
+        people = {}
+        for a in rows:
+            name = (a["name"] or "").strip()
+            k = (name, (a["dept"] or "").strip()) if name else ("#%s" % a["user_id"], "")
+            p = people.setdefault(k, {"name": a["name"], "dept": a["dept"],
+                                      "username": a["username"], "role": a["role"],
+                                      "daily": {}, "attempts": 0})
+            day = a["submitted_at"][:10]
+            p["attempts"] += 1
+            if day not in p["daily"] or a["score"] > p["daily"][day]:
+                p["daily"][day] = a["score"]
+        out = []
+        for p in people.values():
+            daily = [p["daily"].get(d) for d in dates]
+            joined = sum(1 for v in daily if v is not None)
+            passed = sum(1 for v in daily if v is not None and v >= min_score)
+            out.append({**p, "daily": daily, "joined_days": joined,
+                        "passed_days": passed,
+                        "awarded": joined >= min_days and passed >= min_days})
+        out.sort(key=lambda x: (not x["awarded"], -x["passed_days"],
+                                -x["joined_days"], x["name"] or ""))
+        return exam, dates, out, min_days, min_score
+
+    def api_exam_stats_by_date(self, eid, qs):
+        if not self.need_admin():
+            return
+        r = self.by_date_data(eid, qs)
+        if not r:
+            return
+        exam, dates, people, min_days, min_score = r
+        self.send_json({"exam": {"id": exam["id"], "title": exam["title"],
+                                 "total_score": exam["total_score"]},
+                        "dates": dates, "min_days": min_days,
+                        "min_score": min_score, "people": people,
+                        "awarded_count": sum(1 for p in people if p["awarded"])})
+
+    def api_exam_export_by_date(self, eid, qs):
+        if not self.need_admin():
+            return
+        r = self.by_date_data(eid, qs)
+        if not r:
+            return
+        exam, dates, people, min_days, min_score = r
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "按日期统计"
+        heads = ["姓名", "部门"] + [d[5:] + "最高分" for d in dates] + \
+                ["参与天数", "达标天数", "答题次数", "是否获奖"]
+        for i, h in enumerate(heads, 1):
+            header_style(ws.cell(row=1, column=i, value=h))
+        for r_i, p in enumerate(people, 2):
+            vals = [p["name"], p["dept"]] + \
+                   [v if v is not None else "" for v in p["daily"]] + \
+                   [p["joined_days"], p["passed_days"], p["attempts"],
+                    "是" if p["awarded"] else "否"]
+            for i, v in enumerate(vals, 1):
+                ws.cell(row=r_i, column=i, value=v)
+        widths = [12, 14] + [11] * len(dates) + [10, 10, 10, 10]
+        for i, w in enumerate(widths, 1):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+        self.send_file(xlsx_bytes(wb), "按日期统计导出.xlsx")
 
 
 def main():
