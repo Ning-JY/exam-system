@@ -1,0 +1,7 @@
+*.db
+*.db-wal
+*.db-shm
+*.tar.gz
+__pycache__/
+data/
+*.secret
