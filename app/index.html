@@ -1475,8 +1475,19 @@ async function renderStats(el) {
       ${d.rows.map(x => `<option value="${x.id}">${esc(x.title)}</option>`).join("")}
     </select>
     <button class="ghost" id="st-export">导出成绩 Excel</button>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button class="small" data-sttab="scores">成绩明细</button>
+    <button class="ghost small" data-sttab="questions">每题正确率</button>
   </div></div>
   <div id="st-body"><div class="card muted">先选择一场考试查看统计。</div></div>`;
+  let stTab = "scores", stCache = null;
+  const paintTabs = () => el.querySelectorAll("[data-sttab]").forEach(b =>
+    b.className = (b.dataset.sttab === stTab ? "" : "ghost ") + "small");
+  el.querySelectorAll("[data-sttab]").forEach(b => b.onclick = () => {
+    stTab = b.dataset.sttab; paintTabs();
+    if (stCache) paintStats(stCache);
+  });
   $("#st-export").onclick = () => {
     const id = $("#st-exam").value;
     if (!id) { toast("先选择考试"); return; }
@@ -1484,11 +1495,16 @@ async function renderStats(el) {
   };
   const loadStats = async id => {
     const box = $("#st-body");
-    if (!id) { box.innerHTML = '<div class="card muted">先选择一场考试查看统计。</div>'; return; }
-    const r = await api(`/api/exams/${id}/stats`);
+    if (!id) { stCache = null; box.innerHTML = '<div class="card muted">先选择一场考试查看统计。</div>'; return; }
+    stCache = await api(`/api/exams/${id}/stats`);
+    paintStats(stCache);
+  };
+  const paintStats = r => {
+    const box = $("#st-body");
     const s = r.stats;
     const statBox = (num, lbl) => `<div class="stat-box"><div class="num">${num}</div><div class="lbl">${lbl}</div></div>`;
-    let html = `<div class="card">
+    let html = "";
+    if (stTab === "scores") html += `<div class="card">
       <div class="stat-grid">
         ${statBox(s.participants, "参考人数（人）")}
         ${statBox(s.attempts, "交卷人次")}
@@ -1497,7 +1513,7 @@ async function renderStats(el) {
         ${statBox(s.min == null ? "—" : s.min, "最低分")}
         ${statBox(s.pass_rate == null ? "—" : s.pass_rate + "%", `及格率（≥${r.exam.pass_score}分）`)}
       </div>`;
-    if (s.participants) {
+    if (stTab === "scores" && s.participants) {
       const dist = s.distribution;
       const maxN = Math.max(1, ...Object.values(dist));
       html += `<div style="margin-top:16px"><b>分数段分布</b>（按满分百分比，每人取最高分）</div>` +
@@ -1506,8 +1522,8 @@ async function renderStats(el) {
           <div class="bar-track"><div class="bar-fill" style="width:${Math.round(v / maxN * 100)}%"></div></div>
           <div class="bv">${v} 人</div></div>`).join("");
     }
-    html += `</div>`;
-    if (r.attempts.length) {
+    if (stTab === "scores") html += `</div>`;
+    if (stTab === "scores" && r.attempts.length) {
       html += `<div class="card"><b>成绩明细</b><span class="muted small">（姓名与部门一致视为同一人，合并显示最高分）</span>
         <table style="margin-top:8px"><thead><tr><th>用户名</th><th>姓名</th><th>部门</th>
         <th>最高分</th><th>结果</th><th>答题次数</th><th>交卷时间</th><th></th></tr></thead><tbody>
@@ -1520,7 +1536,7 @@ async function renderStats(el) {
           <td><button class="ghost small" data-review="${a.id}">看试卷</button></td>
         </tr>`).join("")}</tbody></table></div>`;
     }
-    if (r.per_question.length) {
+    if (stTab === "questions") {
       html += `<div class="card"><b>每题正确率</b><span class="muted small">（正确率低的题排在前面）</span>
         <table style="margin-top:8px"><thead><tr><th>题目</th><th style="width:64px">题型</th>
         <th style="width:90px">作答</th><th style="width:90px">正确率</th></tr></thead><tbody>
@@ -1529,6 +1545,7 @@ async function renderStats(el) {
           <td>${q.ok}/${q.n}</td>
           <td>${q.rate == null ? "—" : `<b style="color:${q.rate < 60 ? "var(--bad)" : "inherit"}">${q.rate}%</b>`}</td>
         </tr>`).join("")}</tbody></table></div>`;
+      if (!r.per_question.length) html = '<div class="card muted">暂无作答数据。</div>';
     }
     box.innerHTML = html;
     box.querySelectorAll("[data-review]").forEach(b => b.onclick = () => reviewModal(Number(b.dataset.review)));
