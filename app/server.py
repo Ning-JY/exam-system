@@ -597,6 +597,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_my_exams()
             if path == "/api/my/results":
                 return self.api_my_results()
+            if path == "/api/my/task-progress":
+                return self.api_my_task_progress()
+            m = re.match(r"^/api/exams/(\d+)/score-detail$", path)
+            if m:
+                return self.api_exam_score_detail(int(m.group(1)), qs)
             if path == "/api/practice/questions":
                 return self.api_practice_questions(qs)
             if path == "/api/practice/stats":
@@ -1894,6 +1899,113 @@ class Handler(BaseHTTPRequestHandler):
         for i, w in enumerate([16, 12, 14, 10, 10, 10, 10, 20, 10], 1):
             ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
         self.send_file(xlsx_bytes(wb), "成绩导出.xlsx")
+
+    # ---------- 成绩明细（按日期筛选、折叠、每次明细、合格天数） ----------
+    def api_exam_score_detail(self, eid, qs):
+        if not self.need_admin():
+            return
+        today = now_dt().strftime("%Y-%m-%d")
+        start = (qs.get("start") or [today])[0].strip() or today
+        end = (qs.get("end") or [today])[0].strip() or today
+        try:
+            datetime.strptime(start, "%Y-%m-%d")
+            datetime.strptime(end, "%Y-%m-%d")
+        except ValueError:
+            return self.send_json({"error": "日期格式不正确"}, 400)
+        conn = db()
+        exam = conn.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
+        if not exam:
+            conn.close()
+            return self.send_json({"error": "考试不存在"}, 404)
+        rows = conn.execute(
+            "SELECT a.id, a.score, a.submitted_at, a.user_id, u.username, u.name, u.dept, u.role"
+            " FROM attempts a JOIN users u ON u.id=a.user_id"
+            " WHERE a.exam_id=? AND a.status='submitted'"
+            " AND substr(a.submitted_at,1,10) BETWEEN ? AND ?"
+            " ORDER BY a.submitted_at", (eid, start, end)).fetchall()
+        conn.close()
+        people = {}
+        for r in rows:
+            name = (r["name"] or "").strip()
+            k = (name, (r["dept"] or "").strip()) if name else ("#%s" % r["user_id"], "")
+            p = people.setdefault(k, {"name": r["name"], "dept": r["dept"],
+                                      "username": r["username"], "role": r["role"],
+                                      "attempts": [], "daily": {}})
+            p["attempts"].append({"id": r["id"], "score": r["score"],
+                                  "submitted_at": r["submitted_at"],
+                                  "passed": r["score"] >= exam["pass_score"]})
+            day = r["submitted_at"][:10]
+            if day not in p["daily"] or r["score"] > p["daily"][day]:
+                p["daily"][day] = r["score"]
+        out = []
+        for p in people.values():
+            best = max(a["score"] for a in p["attempts"])
+            out.append({"name": p["name"], "dept": p["dept"],
+                        "username": p["username"], "role": p["role"],
+                        "best_score": best, "passed": best >= exam["pass_score"],
+                        "attempt_count": len(p["attempts"]),
+                        "joined_days": len(p["daily"]),
+                        "qualified_days": sum(1 for v in p["daily"].values()
+                                              if v >= exam["pass_score"]),
+                        "attempts": p["attempts"]})
+        out.sort(key=lambda x: -x["best_score"])
+        # 前三名徽章：按最高分名次（并列同名次，下一名次顺延），只回徽章等级不回名次文字
+        rank, prev = 0, None
+        for i, p in enumerate(out):
+            if p["best_score"] != prev:
+                rank, prev = i + 1, p["best_score"]
+            p["medal"] = rank if rank <= 3 else 0
+        self.send_json({"start": start, "end": end, "people": out,
+                        "total_people": len(out), "total_attempts": len(rows)})
+
+    # ---------- 用户端活动周任务进度 ----------
+    def api_my_task_progress(self):
+        u = self.need_login()
+        if not u:
+            return
+        # 活动周任务参数：2026-12-21 至 12-27，累计 5 天每日最高分>=80 完成
+        start, end, need_days, need_score = "2026-12-21", "2026-12-27", 5, 80
+        conn = db()
+        # 任务对应最后发布的一场考试
+        exam = conn.execute(
+            "SELECT * FROM exams WHERE status='published'"
+            " ORDER BY published_at DESC, id DESC LIMIT 1").fetchone()
+        if not exam:
+            conn.close()
+            return self.send_json({"has_task": False})
+        name = (u["name"] or "").strip()
+        if name:
+            rows = conn.execute(
+                "SELECT a.score, a.submitted_at FROM attempts a"
+                " JOIN users x ON x.id=a.user_id"
+                " WHERE a.exam_id=? AND a.status='submitted'"
+                " AND trim(x.name)=? AND trim(coalesce(x.dept,''))=?"
+                " AND substr(a.submitted_at,1,10) BETWEEN ? AND ?",
+                (exam["id"], name, (u["dept"] or "").strip(), start, end)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT score, submitted_at FROM attempts"
+                " WHERE exam_id=? AND user_id=? AND status='submitted'"
+                " AND substr(submitted_at,1,10) BETWEEN ? AND ?",
+                (exam["id"], u["id"], start, end)).fetchall()
+        conn.close()
+        daily = {}
+        for r in rows:
+            day = r["submitted_at"][:10]
+            if day not in daily or r["score"] > daily[day]:
+                daily[day] = r["score"]
+        d0 = datetime.strptime(start, "%Y-%m-%d").date()
+        dates = [(d0 + timedelta(days=i)).isoformat() for i in range(7)]
+        days = [{"date": d, "score": daily.get(d),
+                 "qualified": daily.get(d) is not None and daily[d] >= need_score}
+                for d in dates]
+        qualified = sum(1 for d in days if d["qualified"])
+        self.send_json({"has_task": True, "exam_title": exam["title"],
+                        "start": start, "end": end, "need_days": need_days,
+                        "need_score": need_score, "days": days,
+                        "qualified_days": qualified,
+                        "done": qualified >= need_days,
+                        "today": now_dt().strftime("%Y-%m-%d")})
 
     # ---------- 按日期统计（活动周奖励：参与天数 + 每日最高分达标） ----------
     def by_date_data(self, eid, qs):

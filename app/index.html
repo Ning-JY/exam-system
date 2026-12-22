@@ -231,6 +231,24 @@
   .pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 10px; }
   .hidden { display: none !important; }
   @media (max-width: 640px) { .who { margin-left: 0; } th, td { padding: 7px 6px; } }
+
+  .medal{display:inline-flex;align-items:center;margin-right:6px;vertical-align:-5px}
+  .medal .disc{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:12px}
+  .medal.m1 .disc{background:linear-gradient(145deg,#f59e0b,#d97706)}
+  .medal.m2 .disc{background:linear-gradient(145deg,#94a3b8,#64748b)}
+  .medal.m3 .disc{background:linear-gradient(145deg,#d97742,#b45309)}
+  .task-progress{height:12px;background:#e5eaf2;border-radius:99px;overflow:hidden;flex:1;min-width:110px}
+  .task-progress>div{height:100%;background:linear-gradient(90deg,var(--blue),#2f7fd0);border-radius:99px}
+  .task-progress.done>div{background:linear-gradient(90deg,#15803d,var(--ok))}
+  .task-days{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+  .task-day{flex:1;min-width:72px;text-align:center;border:1px solid var(--line);border-radius:9px;padding:8px 4px;font-size:13px}
+  .task-day .d{color:var(--muted);font-size:12px}
+  .task-day .s{font-size:17px;font-weight:700;margin:2px 0}
+  .task-day.ok{border-color:#86efac;background:#f0fdf4}.task-day.ok .s{color:var(--ok)}
+  .task-day.fail{border-color:#fca5a5;background:#fef2f2}.task-day.fail .s{color:var(--bad)}
+  .task-day.none{color:#b6bfcc}.task-day.today{outline:2px solid var(--blue)}
+  button.quick.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+  tr.attempt-detail td{background:#f8fafc}
 </style>
 </head>
 <body>
@@ -1508,19 +1526,7 @@ async function renderStats(el) {
           <div class="bv">${v} 人</div></div>`).join("");
     }
     html += `</div>`;
-    if (r.attempts.length) {
-      html += `<div class="card"><b>成绩明细</b><span class="muted small">（姓名与部门一致视为同一人，合并显示最高分）</span>
-        <table style="margin-top:8px"><thead><tr><th>用户名</th><th>姓名</th><th>部门</th>
-        <th>最高分</th><th>结果</th><th>答题次数</th><th>交卷时间</th><th></th></tr></thead><tbody>
-        ${r.attempts.map(a => `<tr>
-          <td>${a.role === "guest" ? '<span class="tag amber">访客</span>' : esc(a.username)}</td><td>${esc(a.name)}</td><td>${esc(a.dept)}</td>
-          <td><b>${a.score}</b> / ${r.exam.total_score}</td>
-          <td>${a.passed ? '<span class="tag green">及格</span>' : '<span class="tag red">不及格</span>'}</td>
-          <td>${a.attempt_count || 1} 次</td>
-          <td class="muted small">${esc(a.submitted_at)}</td>
-          <td><button class="ghost small" data-review="${a.id}">看试卷</button></td>
-        </tr>`).join("")}</tbody></table></div>`;
-    }
+    html += `<div class="card" id="st-detail-card"></div>`;
     if (r.per_question.length) {
       html += `<div class="card"><b>每题正确率</b><span class="muted small">（正确率低的题排在前面）</span>
         <table style="margin-top:8px"><thead><tr><th>题目</th><th style="width:64px">题型</th>
@@ -1532,7 +1538,72 @@ async function renderStats(el) {
         </tr>`).join("")}</tbody></table></div>`;
     }
     box.innerHTML = html;
-    box.querySelectorAll("[data-review]").forEach(b => b.onclick = () => reviewModal(Number(b.dataset.review)));
+    loadScoreDetail(id, r.exam);
+  };
+  const loadScoreDetail = async (id, exam) => {
+    const card = $("#st-detail-card");
+    if (!card) return;
+    const today = new Date();
+    const fmt = dt => dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0")
+      + "-" + String(dt.getDate()).padStart(2, "0");
+    if (!card.dataset.start) { card.dataset.start = fmt(today); card.dataset.end = fmt(today); }
+    const start = card.dataset.start, end = card.dataset.end;
+    const r = await api(`/api/exams/${id}/score-detail?start=${start}&end=${end}`);
+    const quickBtn = (label, days) => {
+      const s0 = new Date(today); s0.setDate(s0.getDate() - (days - 1));
+      const on = start === fmt(s0) && end === fmt(today);
+      return `<button class="ghost small quick ${on ? "on" : ""}" data-quick="${days}">${label}</button>`;
+    };
+    const medal = m => m ? `<span class="medal m${m}" title="前三名"><span class="disc">★</span></span>` : "";
+    card.innerHTML = `
+      <div class="row"><b>成绩明细</b>
+        <input type="date" id="sd-start" value="${start}">
+        <span class="muted">至</span>
+        <input type="date" id="sd-end" value="${end}">
+        ${quickBtn("当天", 1)}${quickBtn("近三天", 3)}${quickBtn("近一周", 7)}
+        <span class="grow"></span>
+        <span class="small muted">该时段共 ${r.total_people} 人 · ${r.total_attempts} 人次</span>
+      </div>
+      ${r.people.length ? `<table style="margin-top:10px"><thead><tr>
+        <th>姓名</th><th>部门</th><th>最高分</th><th>结果</th><th>答题次数</th>
+        <th>合格天数/答题天数</th><th style="width:80px"></th></tr></thead><tbody>
+        ${r.people.map((p, i) => `<tr>
+          <td>${medal(p.medal)}${esc(p.name)}${p.role === "guest" ? ' <span class="tag amber">访客</span>' : ""}</td>
+          <td>${esc(p.dept)}</td>
+          <td><b>${p.best_score}</b> / ${exam.total_score}</td>
+          <td>${p.passed ? '<span class="tag green">及格</span>' : '<span class="tag red">不及格</span>'}</td>
+          <td>${p.attempt_count} 次</td>
+          <td><b>${p.qualified_days}</b>/${p.joined_days} 天</td>
+          <td><button class="ghost small" data-expand="${i}">展开 ▾</button></td>
+        </tr>
+        <tr class="attempt-detail" id="sd-detail-${i}" style="display:none"><td colspan="7">
+          <table><thead><tr><th>交卷时间</th><th>成绩</th><th>结果</th><th></th></tr></thead><tbody>
+          ${p.attempts.map(a => `<tr>
+            <td>${esc(a.submitted_at)}</td>
+            <td>${a.score} / ${exam.total_score}${a.score === p.best_score ? ' <span class="tag amber">最高分</span>' : ""}</td>
+            <td>${a.passed ? '<span class="tag green">及格</span>' : '<span class="tag red">不及格</span>'}</td>
+            <td><button class="ghost small" data-review="${a.id}">看试卷</button></td>
+          </tr>`).join("")}
+          </tbody></table>
+        </td></tr>`).join("")}
+        </tbody></table>`
+      : '<div class="muted" style="margin-top:12px">该时段暂无交卷记录。</div>'}`;
+    const reload = (s0, e0) => { card.dataset.start = s0; card.dataset.end = e0;
+      loadScoreDetail(id, exam).catch(err => toast(err.message)); };
+    card.querySelector("#sd-start").onchange = e => reload(e.target.value, card.dataset.end);
+    card.querySelector("#sd-end").onchange = e => reload(card.dataset.start, e.target.value);
+    card.querySelectorAll("[data-quick]").forEach(b => b.onclick = () => {
+      const s0 = new Date(today); s0.setDate(s0.getDate() - (Number(b.dataset.quick) - 1));
+      reload(fmt(s0), fmt(today));
+    });
+    card.querySelectorAll("[data-expand]").forEach(b => b.onclick = () => {
+      const row = card.querySelector("#sd-detail-" + b.dataset.expand);
+      const open = row.style.display !== "none";
+      row.style.display = open ? "none" : "";
+      b.textContent = open ? "展开 ▾" : "收起 ▴";
+    });
+    card.querySelectorAll("[data-review]").forEach(b => b.onclick =
+      () => reviewModal(Number(b.dataset.review)));
   };
   $("#st-exam").onchange = e => loadStats(e.target.value);
   // 默认展示最后发布的一场考试（按发布时间，旧数据无发布时间则按创建顺序）
@@ -1650,6 +1721,51 @@ async function renderMyExams(el) {
   });
   el.querySelectorAll("[data-resume]").forEach(b => b.onclick = () =>
     openAttempt(Number(b.dataset.resume)));
+  renderTaskCard(el);
+}
+
+// 活动周任务卡（考试卡片下方，默认折叠）
+async function renderTaskCard(el) {
+  let t = null;
+  try { t = await api("/api/my/task-progress"); } catch (e) { return; }
+  if (!t || !t.has_task) return;
+  const pct = Math.min(100, Math.round(t.qualified_days * 100 / t.need_days));
+  const week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+  const dayCell = d => {
+    const dt = new Date(d.date + "T00:00:00");
+    const isToday = d.date === t.today;
+    const cls = d.score == null ? "none" : d.qualified ? "ok" : "fail";
+    const label = d.score == null ? (isToday ? "待答题" : d.date > t.today ? "未开始" : "未参与")
+      : d.qualified ? "✓ 达标" : "未达标";
+    return `<div class="task-day ${cls} ${isToday ? "today" : ""}">
+      <div class="d">${d.date.slice(5)} ${week[dt.getDay()]}${isToday ? " · 今天" : ""}</div>
+      <div class="s">${d.score == null ? "—" : d.score}</div><div>${label}</div></div>`;
+  };
+  const card = document.createElement("div");
+  card.className = "card";
+  card.innerHTML = `
+    <div class="row" id="task-head" style="cursor:pointer">
+      <b>🎯 活动周任务</b>
+      ${t.done ? '<span class="tag green">✓ 已完成</span>' : ""}
+      <div class="task-progress ${t.done ? "done" : ""}"><div style="width:${pct}%"></div></div>
+      <span class="small">已达标 <b style="color:${t.done ? "var(--ok)" : "var(--blue)"}">${t.qualified_days}</b>/${t.need_days} 天</span>
+      <span class="muted small" id="task-chev">展开 ▾</span>
+    </div>
+    <div id="task-body" style="display:none">
+      <div class="small muted" style="margin-top:10px">
+        ${t.start.slice(5)} 至 ${t.end.slice(5)}，累计 ${t.need_days} 天每日最高分 ≥${t.need_score} 分即完成任务，领取文创帆布袋一个。每日答题次数不限，取最高分。
+        ${t.done ? '<b style="color:var(--ok)">恭喜，任务已完成！</b>'
+                 : `还差 <b>${t.need_days - t.qualified_days} 天</b>达标。`}
+      </div>
+      <div class="task-days">${t.days.map(dayCell).join("")}</div>
+    </div>`;
+  el.appendChild(card);
+  card.querySelector("#task-head").onclick = () => {
+    const body = card.querySelector("#task-body");
+    const open = body.style.display !== "none";
+    body.style.display = open ? "none" : "";
+    card.querySelector("#task-chev").textContent = open ? "展开 ▾" : "收起 ▴";
+  };
 }
 
 async function renderMyResults(el) {
